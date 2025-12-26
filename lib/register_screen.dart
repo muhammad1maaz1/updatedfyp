@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -10,6 +12,7 @@ class RegisterScreen extends StatefulWidget {
 class _RegisterScreenState extends State<RegisterScreen>
     with SingleTickerProviderStateMixin {
   static const Color brandYellow = Color(0xFFFFD400);
+
   final _formKey = GlobalKey<FormState>();
   final TextEditingController _username = TextEditingController();
   final TextEditingController _email = TextEditingController();
@@ -18,7 +21,6 @@ class _RegisterScreenState extends State<RegisterScreen>
   bool _obscurePassword = true;
   bool _loading = false;
 
-  // Overlay entry for top toast/snackbar
   OverlayEntry? _currentOverlay;
 
   @override
@@ -37,92 +39,122 @@ class _RegisterScreenState extends State<RegisterScreen>
     _currentOverlay = null;
   }
 
-  /// Show a top toast-like message using OverlayEntry.
-  /// Supply isError = false for success (green), true for errors (yellow/red).
   void _showTopMessage(String message,
       {bool isError = true, Duration duration = const Duration(seconds: 3)}) {
     _removeCurrentOverlay();
-    final media = MediaQuery.of(context);
-    final topPadding = media.padding.top;
+    final topPadding = MediaQuery.of(context).padding.top;
 
     final overlay = OverlayEntry(
-      builder: (context) {
-        return Positioned(
-          top: topPadding + 12,
-          left: 16,
-          right: 16,
-          child: Material(
-            color: Colors.transparent,
-            child: _TopToastWidget(
-              message: message,
-              isError: isError,
-            ),
+      builder: (_) => Positioned(
+        top: topPadding + 12,
+        left: 16,
+        right: 16,
+        child: Material(
+          color: Colors.transparent,
+          child: _TopToastWidget(
+            message: message,
+            isError: isError,
           ),
-        );
-      },
+        ),
+      ),
     );
 
     _currentOverlay = overlay;
     Overlay.of(context)?.insert(overlay);
 
     Future.delayed(duration, () {
-      if (_currentOverlay == overlay) {
-        _removeCurrentOverlay();
-      }
+      if (_currentOverlay == overlay) _removeCurrentOverlay();
     });
   }
 
-  void _onRegister() {
-    final name = _username.text.trim();
+  /// 🔥 FIREBASE REGISTER + FIRESTORE SAVE
+  Future<void> _onRegister() async {
+    final username = _username.text.trim();
     final email = _email.text.trim();
-    final pass = _password.text.trim();
+    final password = _password.text.trim();
 
-    // If any required field missing -> generic required-fields message
-    if (name.isEmpty || email.isEmpty || pass.isEmpty) {
-      _showTopMessage('Please fill the required fields', isError: true);
+    final RegExp nameRegex = RegExp(r'^[a-zA-Z ]+$');
+
+    if (username.isEmpty || email.isEmpty || password.isEmpty) {
+      _showTopMessage('Please fill all fields');
       return;
     }
 
-    // Username length
-    if (name.length < 3) {
-      _showTopMessage('Username must be at least 3 characters', isError: true);
+    if (!nameRegex.hasMatch(username)) {
+      _showTopMessage('Username must contain only letters');
       return;
     }
 
-    // Email validity (keep previous rule that it must end with @gmail.com)
+    if (username.length < 3) {
+      _showTopMessage('Username must be at least 3 characters');
+      return;
+    }
+
     if (!email.endsWith('@gmail.com')) {
-      _showTopMessage('Invalid email. Use a valid @gmail.com address', isError: true);
+      _showTopMessage('Use a valid Gmail address');
       return;
     }
 
-    // Password length
-    if (pass.length < 8) {
-      _showTopMessage('Password must be at least 8 characters', isError: true);
+    if (password.length < 8) {
+      _showTopMessage('Password must be at least 8 characters');
       return;
     }
 
-    // All validations passed -> simulate register
     setState(() => _loading = true);
 
-    Future.delayed(const Duration(seconds: 1), () {
+    try {
+      /// 🔹 Firebase Auth
+      UserCredential userCred =
+      await FirebaseAuth.instance.createUserWithEmailAndPassword(
+        email: email,
+        password: password,
+      );
+
+      /// 🔹 Firestore (username save)
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(userCred.user!.uid)
+          .set({
+        'username': username,
+        'email': email,
+        'role': 'user',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+
       if (!mounted) return;
       setState(() => _loading = false);
+
       _showTopMessage('Registered successfully!', isError: false);
 
       Future.delayed(const Duration(seconds: 2), () {
-        if (!mounted) return;
         Navigator.pushReplacementNamed(context, '/login');
       });
-    });
+    } on FirebaseAuthException catch (e) {
+      setState(() => _loading = false);
+
+      String msg = 'Registration failed';
+
+      if (e.code == 'email-already-in-use') {
+        msg = 'Email already registered';
+      } else if (e.code == 'weak-password') {
+        msg = 'Weak password';
+      } else if (e.code == 'invalid-email') {
+        msg = 'Invalid email';
+      }
+
+      _showTopMessage(msg);
+    } catch (_) {
+      setState(() => _loading = false);
+      _showTopMessage('Something went wrong');
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    const Color screenBg = Colors.white;
     final size = MediaQuery.of(context).size;
 
     return Scaffold(
-      backgroundColor: screenBg,
+      backgroundColor: Colors.white,
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
@@ -133,89 +165,65 @@ class _RegisterScreenState extends State<RegisterScreen>
                 children: [
                   SizedBox(
                     height: size.height * 0.23,
-                    child: Container(
-                      alignment: Alignment.center,
-                      child: Image.asset(
-                        'assets/images/bee_login.png',
-                        fit: BoxFit.contain,
+                    child: Image.asset('assets/images/bee_login.png'),
+                  ),
+                  const SizedBox(height: 18),
+
+                  _inputField(_username, 'Username', Icons.person_outline),
+                  const SizedBox(height: 14),
+
+                  _inputField(
+                    _email,
+                    'Email',
+                    Icons.email_outlined,
+                    inputType: TextInputType.emailAddress,
+                  ),
+                  const SizedBox(height: 14),
+
+                  Container(
+                    decoration: _inputBoxDecoration(),
+                    child: TextFormField(
+                      controller: _password,
+                      obscureText: _obscurePassword,
+                      decoration: InputDecoration(
+                        border: InputBorder.none,
+                        hintText: 'Password',
+                        prefixIcon: const Icon(Icons.lock_outline),
+                        contentPadding: const EdgeInsets.all(14),
+                        suffixIcon: IconButton(
+                          icon: Icon(_obscurePassword
+                              ? Icons.visibility_off
+                              : Icons.visibility),
+                          onPressed: () =>
+                              setState(() => _obscurePassword = !_obscurePassword),
+                        ),
                       ),
                     ),
                   ),
 
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 22),
 
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Text('Already have an account? ',
-                          style: TextStyle(color: Colors.black87)),
-                      GestureDetector(
-                        onTap: () => Navigator.pushNamed(context, '/login'),
-                        child: const Text('Login',
-                            style: TextStyle(
-                                color: brandYellow,
-                                fontWeight: FontWeight.bold)),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 56,
+                    child: ElevatedButton(
+                      onPressed: _loading ? null : _onRegister,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: brandYellow,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
                       ),
-                    ],
-                  ),
-
-                  const SizedBox(height: 18),
-
-                  Form(
-                    key: _formKey,
-                    child: Column(
-                      children: [
-                        _inputField(_username, 'Username', Icons.person_outline),
-                        const SizedBox(height: 14),
-
-                        _inputField(_email, 'Email', Icons.email_outlined,
-                            inputType: TextInputType.emailAddress),
-                        const SizedBox(height: 14),
-
-                        Container(
-                          decoration: _inputBoxDecoration(),
-                          child: TextFormField(
-                            controller: _password,
-                            obscureText: _obscurePassword,
-                            decoration: InputDecoration(
-                              border: InputBorder.none,
-                              hintText: 'Password',
-                              prefixIcon: const Icon(Icons.lock_outline),
-                              contentPadding: const EdgeInsets.all(14),
-                              suffixIcon: IconButton(
-                                icon: Icon(_obscurePassword
-                                    ? Icons.visibility_off
-                                    : Icons.visibility),
-                                onPressed: () =>
-                                    setState(() => _obscurePassword = !_obscurePassword),
-                              ),
-                            ),
-                          ),
-                        ),
-
-                        const SizedBox(height: 22),
-
-                        SizedBox(
-                          width: double.infinity,
-                          height: 56,
-                          child: ElevatedButton(
-                            onPressed: _loading ? null : _onRegister,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: brandYellow,
-                              foregroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12)),
-                            ),
-                            child: _loading
-                                ? const CircularProgressIndicator(
-                                color: Colors.white, strokeWidth: 2)
-                                : const Text('REGISTER',
-                                style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w800)),
-                          ),
-                        ),
-                      ],
+                      child: _loading
+                          ? const CircularProgressIndicator(
+                          color: Colors.white, strokeWidth: 2)
+                          : const Text(
+                        'REGISTER',
+                        style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white),
+                      ),
                     ),
                   ),
                 ],
@@ -227,8 +235,12 @@ class _RegisterScreenState extends State<RegisterScreen>
     );
   }
 
-  Widget _inputField(TextEditingController controller, String hint, IconData icon,
-      {TextInputType? inputType}) {
+  Widget _inputField(
+      TextEditingController controller,
+      String hint,
+      IconData icon, {
+        TextInputType? inputType,
+      }) {
     return Container(
       decoration: _inputBoxDecoration(),
       child: TextFormField(
@@ -248,84 +260,36 @@ class _RegisterScreenState extends State<RegisterScreen>
     return BoxDecoration(
       color: Colors.white,
       borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: Colors.grey.shade300),
       boxShadow: [
         BoxShadow(
-            color: Colors.black.withOpacity(0.05),
-            offset: const Offset(0, 2),
-            blurRadius: 6)
+          color: Colors.black.withOpacity(0.05),
+          blurRadius: 6,
+          offset: const Offset(0, 2),
+        ),
       ],
-      border: Border.all(color: Colors.grey.shade300),
     );
   }
 }
 
-class _TopToastWidget extends StatefulWidget {
+class _TopToastWidget extends StatelessWidget {
   final String message;
   final bool isError;
 
   const _TopToastWidget({required this.message, required this.isError});
 
   @override
-  State<_TopToastWidget> createState() => _TopToastWidgetState();
-}
-
-class _TopToastWidgetState extends State<_TopToastWidget>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-  late final Animation<Offset> _offsetAnim;
-  late final Animation<double> _opacityAnim;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 260));
-    _offsetAnim = Tween<Offset>(begin: const Offset(0, -0.25), end: Offset.zero)
-        .animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeOut));
-    _opacityAnim = CurvedAnimation(parent: _ctrl, curve: Curves.easeOut);
-    _ctrl.forward();
-  }
-
-  @override
-  void dispose() {
-    _ctrl.reverse();
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final bgColor = widget.isError ? Colors.yellow.shade300 : Colors.green.shade300;
-    return SlideTransition(
-      position: _offsetAnim,
-      child: FadeTransition(
-        opacity: _opacityAnim,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(12),
-            boxShadow: [
-              BoxShadow(color: Colors.black.withOpacity(0.12), blurRadius: 10, offset: const Offset(0, 3)),
-            ],
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  widget.message,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(color: Colors.black, fontWeight: FontWeight.w600),
-                ),
-              ),
-              GestureDetector(
-                onTap: () {
-                  _ctrl.reverse();
-                },
-                child: const Icon(Icons.close, size: 18),
-              ),
-            ],
-          ),
-        ),
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isError ? Colors.yellow.shade300 : Colors.green.shade300,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        message,
+        textAlign: TextAlign.center,
+        style: const TextStyle(fontWeight: FontWeight.w600),
       ),
     );
   }
